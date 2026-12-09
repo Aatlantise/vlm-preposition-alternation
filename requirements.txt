@@ -1,0 +1,9 @@
+torch
+torchvision
+transformers>=4.57
+accelerate
+pillow
+numpy
+pandas
+openpyxl
+num2words  # SmolVLM processor
