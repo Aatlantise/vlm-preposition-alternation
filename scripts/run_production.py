@@ -46,7 +46,7 @@ def main():
     scorer = Scorer(spec, model, proc)
     out_dir = Path(args.out_dir)
     out_dir.mkdir(parents=True, exist_ok=True)
-    out_path = out_dir / f"{spec.key}.jsonl"
+    out_path = out_dir / f"{spec.key}{'.partial' if args.items else ''}.jsonl"
     t0 = time.time()
     with out_path.open("w", encoding="utf-8") as f:
         for j, it in enumerate(items, 1):

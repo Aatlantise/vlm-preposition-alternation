@@ -17,6 +17,7 @@ Members of a pair should share fmt (base with base, instruct with instruct), so 
 only difference between them is the vision training.
 """
 
+import os
 from dataclasses import dataclass, field
 
 import torch
@@ -38,11 +39,20 @@ class ModelSpec:
     prefix: str = "caption en"  # PaliGemma task prefix
     production_template: str | None = None  # plain-format free production prompt, {image} and {question}
     trust_remote_code: bool = False
+    # Score sentences in COCO caption style: lowercase, no final full stop
+    # ("the bow is on the candle"). The PaliGemma captioners expect it: in the reference
+    # surprisals, "a" opens a caption at 0.41 nats, "A" at 10.3.
+    caption_style: bool = False
     note: str = ""
 
     @property
     def has_vision(self) -> bool:
         return self.kind in ("vlm", "paligemma")
+
+    def styled(self, sentence: str) -> str:
+        if not self.caption_style:
+            return sentence
+        return sentence.rstrip(".").lower()
 
 
 QWEN_SYSTEM = "You are a helpful assistant."  # set explicitly so both Qwen2.5 members get the same system turn
@@ -79,14 +89,17 @@ _SPECS = [
               plain_text="<bos>{context}", plain_image="<bos><start_of_image>{context}",
               production_template="<bos><start_of_image>Question: {question} Answer:"),
     # --- PaliGemma family: Gemma-2B -> PaliGemma-3B -> no-image fine-tune ----------------------
-    ModelSpec("gemma-2b", "google/gemma-2b", "causal", "plain", "paligemma", "llm"),
+    # All three score the same caption-style sentences, so the family's comparisons use identical text.
+    ModelSpec("gemma-2b", "google/gemma-2b", "causal", "plain", "paligemma", "llm", caption_style=True),
     ModelSpec("paligemma-3b", "google/paligemma-3b-pt-224", "paligemma", "plain", "paligemma", "vlm",
-              production_template="answer en {question}",
+              production_template="answer en {question}", caption_style=True,
               note="Without an image this scores PaliGemma's own language model (prefix-LM attention kept)"),
     ModelSpec("pali-nolora", "chaley22/pali-captioning-lm-nolora", "causal", "plain", "paligemma", "lm-noimage",
-              tokenizer_id="google/paligemma-3b-pt-224",
-              plain_text="<bos>caption en\n{context}",
-              note="No model card or tokenizer in the repo: prompt format is a guess, confirm with the author"),
+              tokenizer_id="google/gemma-2b",  # as in grounded-adp; same text tokens as PaliGemma's tokenizer
+              plain_text="<bos>caption en\n{context}", caption_style=True,
+              note="Format per the developer: '<bos>caption en\\n' + caption, prefix not scored. "
+                   "Validated with scripts/check_pali_nolora.py: matches the reference surprisals "
+                   "('a' first = 0.405 vs 0.408); without <bos> the prefix is not recognised"),
     # --- Tiny pair for smoke tests (SmolVLM-256M is built on SmolLM2-135M) ---------------------
     ModelSpec("smollm2-135m-it", "HuggingFaceTB/SmolLM2-135M-Instruct", "causal", "chat", "smol", "llm"),
     ModelSpec("smolvlm-256m-it", "HuggingFaceTB/SmolVLM-256M-Instruct", "vlm", "chat", "smol", "vlm"),
@@ -113,6 +126,13 @@ def load(spec: ModelSpec, dtype=None):
                               AutoTokenizer)
 
     device, default_dtype = default_device_and_dtype()
+    if device == "cpu" and not os.environ.get("PREPALT_ALLOW_CPU"):
+        raise SystemExit(
+            f"CUDA is not available (torch {torch.__version__}, built for CUDA {torch.version.cuda}). "
+            "Check torch's warnings above, e.g. a driver too old for this build: install a torch "
+            "wheel matching your driver. Set PREPALT_ALLOW_CPU=1 to run on CPU anyway.")
+    print(f"Loading {spec.hf_id} on {device}"
+          + (f" ({torch.cuda.get_device_name(0)})" if device == "cuda" else ""), flush=True)
     dtype = dtype or default_dtype
     kwargs = dict(dtype=dtype, trust_remote_code=spec.trust_remote_code)
     if device == "cuda":

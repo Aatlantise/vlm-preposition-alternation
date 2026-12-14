@@ -107,7 +107,9 @@ class Scorer:
                 out[k] = torch.cat([v, torch.zeros(1, n, dtype=v.dtype)], dim=1)
         out.setdefault("attention_mask", torch.ones_like(out["input_ids"]))
         if self.spec.kind == "paligemma":
-            # Labels put PaliGemma in its prefix-LM mode: full attention over image + prefix.
+            # token_type_ids (0 = image + prefix, 1 = sentence) give PaliGemma its prefix-LM mask:
+            # full attention over the prefix, causal over the sentence. transformers 4.x also
+            # required labels for that mask, so pass them too.
             labels = out["input_ids"].clone()
             labels[:, :L] = -100
             out["labels"] = labels

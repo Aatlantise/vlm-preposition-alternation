@@ -1,7 +1,9 @@
 """Fill-in-the-blank test: score "The X is <prep> the Y." for every candidate preposition.
 
-Writes one row per (item, condition, description, candidate) to results/cloze/<model>.csv,
-plus the exact prompts used to results/cloze/<model>.prompts.jsonl.
+Writes one row per (item, condition, description, candidate) to
+results/cloze/<model>/<condition>.csv, plus the exact prompts used to
+results/cloze/<model>/<condition>.prompts.jsonl. Runs restricted with --items write
+<condition>.partial.csv instead, which the analysis ignores.
 
 Examples:
     python scripts/run_cloze.py --model qwen25vl-7b
@@ -80,35 +82,45 @@ def main():
         for it, cond, desc_id, ctx in jobs[:6]:
             img = condition_image(it, cond, by_id, mismatch)
             print(f"--- {it.item_id} {cond} {desc_id}\n{scorer.prompt_text(it, img, ctx)!r}\n"
-                  f"+ {it.sentence('in')!r}")
+                  f"+ {spec.styled(it.sentence('in'))!r}")
         print(f"{len(jobs)} prompts x {len(CANDIDATES)} candidates")
         return
 
-    out_dir = Path(args.out_dir)
-    out_dir.mkdir(parents=True, exist_ok=True)
-    out_csv = out_dir / f"{spec.key}.csv"
-    out_prompts = out_dir / f"{spec.key}.prompts.jsonl"
+    # One file per model and condition, so conditions can be (re)run separately without
+    # overwriting each other. Runs on a subset of items go to *.partial.csv, which the
+    # analysis ignores.
+    model_dir = Path(args.out_dir) / spec.key
+    model_dir.mkdir(parents=True, exist_ok=True)
+    suffix = ".partial" if args.items else ""
 
     model, proc = load(spec)
     scorer = Scorer(spec, model, proc)
     t0 = time.time()
-    with out_csv.open("w", newline="", encoding="utf-8") as fc, out_prompts.open("w", encoding="utf-8") as fp:
-        writer = csv.DictWriter(fc, fieldnames=FIELDS)
-        writer.writeheader()
-        for j, (it, cond, desc_id, ctx) in enumerate(jobs, 1):
-            img = condition_image(it, cond, by_id, mismatch)
-            sentences = [it.sentence(c) for c in CANDIDATES]
-            prompt, scores = scorer.score(it, img, ctx, sentences)
-            fp.write(json.dumps({"item_id": it.item_id, "condition": cond, "desc_id": desc_id,
-                                 "prompt": prompt}) + "\n")
-            for cand, sent, (lp, n) in zip(CANDIDATES, sentences, scores):
-                writer.writerow({"model": spec.key, "hf_id": spec.hf_id, "family": spec.family,
-                                 "role": spec.role, "fmt": spec.fmt, "item_id": it.item_id,
-                                 "condition": cond, "desc_id": desc_id, "candidate": cand,
-                                 "sentence": sent, "logprob": f"{lp:.6f}", "n_tokens": n})
-            if j % 20 == 0 or j == len(jobs):
-                print(f"{j}/{len(jobs)} prompts  {time.time() - t0:.0f}s", flush=True)
-    print(f"Wrote {out_csv.relative_to(ROOT) if out_csv.is_relative_to(ROOT) else out_csv}")
+    done = 0
+    for cond in conditions:
+        cond_jobs = [j for j in jobs if j[1] == cond]
+        if not cond_jobs:
+            continue
+        out_csv = model_dir / f"{cond}{suffix}.csv"
+        out_prompts = model_dir / f"{cond}{suffix}.prompts.jsonl"
+        with out_csv.open("w", newline="", encoding="utf-8") as fc, out_prompts.open("w", encoding="utf-8") as fp:
+            writer = csv.DictWriter(fc, fieldnames=FIELDS)
+            writer.writeheader()
+            for it, _, desc_id, ctx in cond_jobs:
+                img = condition_image(it, cond, by_id, mismatch)
+                sentences = [spec.styled(it.sentence(c)) for c in CANDIDATES]
+                prompt, scores = scorer.score(it, img, ctx, sentences)
+                fp.write(json.dumps({"item_id": it.item_id, "condition": cond, "desc_id": desc_id,
+                                     "prompt": prompt}) + "\n")
+                for cand, sent, (lp, n) in zip(CANDIDATES, sentences, scores):
+                    writer.writerow({"model": spec.key, "hf_id": spec.hf_id, "family": spec.family,
+                                     "role": spec.role, "fmt": spec.fmt, "item_id": it.item_id,
+                                     "condition": cond, "desc_id": desc_id, "candidate": cand,
+                                     "sentence": sent, "logprob": f"{lp:.6f}", "n_tokens": n})
+                done += 1
+                if done % 20 == 0 or done == len(jobs):
+                    print(f"{done}/{len(jobs)} prompts  {time.time() - t0:.0f}s", flush=True)
+        print(f"Wrote {out_csv}", flush=True)
 
 
 if __name__ == "__main__":

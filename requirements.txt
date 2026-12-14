@@ -1,5 +1,6 @@
-torch
-torchvision
+# Install torch and torchvision first, built for your CUDA driver, e.g. for a CUDA 12.4 driver:
+#   pip install torch==2.6.0 torchvision==0.21.0 --index-url https://download.pytorch.org/whl/cu124
+# They are not listed here so that pip never replaces them with a build your driver can't run.
 transformers>=4.57
 accelerate
 pillow

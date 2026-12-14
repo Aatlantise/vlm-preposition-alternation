@@ -2,3 +2,5 @@ data/*
 *.xlsx
 *.pdf
 .idea/*
+*/__pycache__/
+results/*

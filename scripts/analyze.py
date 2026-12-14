@@ -1,11 +1,11 @@
 """Compare model results with the human in/on data.
 
-Cloze (results/cloze/*.csv):
+Cloze (results/cloze/<model>/<condition>.csv; *.partial.csv skipped):
     p_in_closed  = P(in) / (P(in) + P(on))       compared with human in_ratio
     p_in_open, p_on_open, p_other_open           softmax over all candidates
     Scores from several descriptions of an item are averaged.
 
-Production (results/production/*.jsonl):
+Production (results/production/<model>.jsonl; *.partial.jsonl skipped):
     Each answer's first sentence is checked for "in" and "on" (strict: the bare words;
     lenient: also inside/into/within and onto/upon). Shares are the proportion of answers
     using each, the way the human columns count participants. in_ratio = in / (in + on).
@@ -54,7 +54,7 @@ def summarize(df, pred_col, human_col, keys, n_boot=2000, seed=0):
 
 
 def analyze_cloze(items, cloze_dir, out_dir):
-    files = sorted(cloze_dir.glob("*.csv"))
+    files = sorted(f for f in cloze_dir.glob("*/*.csv") if not f.name.endswith(".partial.csv"))
     if not files:
         print("No cloze results found")
         return
@@ -91,7 +91,7 @@ def first_sentence(text):
 
 
 def analyze_production(items, prod_dir, out_dir):
-    files = sorted(prod_dir.glob("*.jsonl"))
+    files = sorted(f for f in prod_dir.glob("*.jsonl") if not f.name.endswith(".partial.jsonl"))
     if not files:
         print("No production results found")
         return
