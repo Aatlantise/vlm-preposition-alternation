@@ -1,15 +1,40 @@
 #!/usr/bin/env bash
-# Run the fill-in-the-blank test for every model in a GPU group, and free production for
-# the VLMs in it. Models with finished results are skipped (FORCE=1 reruns them); a model
-# that fails is logged and the rest continue.
+
+#SBATCH --job-name="vlm-cloze-test"
+#SBATCH --output="%x.o%j"
+#SBATCH --time=12:00:00
+#SBATCH --gres=gpu
+#SBATCH --partition=spot
+#SBATCH --mem=0
+#SBATCH --mail-user=jm3743@georgetown.edu
+#SBATCH --mail-type=END,FAIL
+
+# sbatch runs a copy of this script from Slurm's spool directory, so $0 doesn't point into the
+# repo: use the directory the job was submitted from (submit from the repo root).
+repo="${SLURM_SUBMIT_DIR:-$(cd "$(dirname "$0")/.." && pwd)}"
+cd "$repo" || { echo "cannot cd to $repo"; exit 1; }
+source env.sh
+cd "$repo" || exit 1  # env.sh may change directory
+if [[ ! -f scripts/run_cloze.py ]]; then
+  echo "Not in the repo root ($(pwd)): submit with sbatch from the repo root"; exit 1
+fi
+if ! mkdir -p results/logs; then
+  echo "Cannot write results/ in $(pwd)"; exit 1
+fi
+echo "Running in $(pwd) with $(command -v python); HF_HOME=${HF_HOME:-unset}"
+
+# Run the fill-in-the-blank test for every model in a GPU group (on the main items and on
+# the control pictures), and free production for the VLMs in it. Only conditions without
+# finished results are run (FORCE=1 reruns everything); a model that fails is logged and
+# the rest continue.
 #
 #   bash scripts/run_all.sh l4      # fits a 24 GB L4 in bf16
 #   bash scripts/run_all.sh a100    # needs ~40-80 GB
 #   N_SAMPLES=50 bash scripts/run_all.sh l4
 #
-# Logs: results/logs/<model>.{cloze,production}.log
+# Logs: results/logs/<model>.{cloze,cloze_control,production}.log
+# (a rerun for missing conditions is appended to the model's existing log)
 set -u
-cd "$(dirname "$0")/.."
 
 group="${1:?usage: run_all.sh l4|a100}"
 n_samples="${N_SAMPLES:-50}"
@@ -28,25 +53,41 @@ case "$group" in
   *) echo "unknown group: $group"; exit 1 ;;
 esac
 
-mkdir -p results/logs
+TEXT_CONDITIONS="text"
+VISION_CONDITIONS="text image blank_image mismatched_image nounfree_image nounfree_blank"
+
 failed=()
 
 run() {  # run <model> <kind> <command...>
   local model="$1" kind="$2"; shift 2
   local log="results/logs/${model}.${kind}.log"
   echo "[$(date +%H:%M:%S)] ${model} ${kind}"
-  if ! "$@" > "$log" 2>&1; then
+  if ! "$@" >> "$log" 2>&1; then
     echo "    FAILED, see $log"; tail -3 "$log" | sed 's/^/    /'
     failed+=("${model}.${kind}")
   fi
 }
 
+python scripts/build_control_items.py || { echo "Cannot build the control items"; exit 1; }
+
+# A condition counts as done when its file exists: files are written under a temporary name
+# and renamed when complete, so a preempted job leaves no false finish.
 for model in $text $vision; do
-  if [[ "$force" != 1 && -f "results/cloze/${model}/text.csv" ]]; then
-    echo "skip ${model} cloze (results exist)"
-  else
-    run "$model" cloze python scripts/run_cloze.py --model "$model"
-  fi
+  conditions="$TEXT_CONDITIONS"
+  [[ " $vision " == *" $model "* ]] && conditions="$VISION_CONDITIONS"
+  for item_set in overlap control; do
+    kind=cloze; [[ "$item_set" == control ]] && kind=cloze_control
+    todo=""
+    for c in $conditions; do
+      [[ "$force" != 1 && -f "results/${kind}/${model}/${c}.csv" ]] || todo+=" $c"
+    done
+    if [[ -z "$todo" ]]; then
+      echo "skip ${model} ${kind} (results exist)"
+    else
+      # $todo is unquoted on purpose: one argument per condition
+      run "$model" "$kind" python scripts/run_cloze.py --model "$model" --item-set "$item_set" --conditions $todo
+    fi
+  done
 done
 
 for model in $vision; do

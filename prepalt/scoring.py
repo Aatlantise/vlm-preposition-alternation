@@ -27,10 +27,11 @@ class Scorer:
         self._logits_to_keep_ok = spec.kind != "paligemma"
 
     # ------------------------------------------------------------------ prompts
-    def _user_text(self, item: Item, context: str | None) -> str:
-        return f"{context}\n\n{item.question()}" if context else item.question()
+    def _user_text(self, item: Item, context: str | None, question: str | None = None) -> str:
+        q = question or item.question()
+        return f"{context}\n\n{q}" if context else q
 
-    def _messages(self, item: Item, image, context: str | None):
+    def _messages(self, item: Item, image, context: str | None, question: str | None = None):
         vision = self.spec.kind != "causal"
         msgs = []
         if self.spec.system_prompt:
@@ -38,13 +39,13 @@ class Scorer:
             msgs.append({"role": "system", "content": sys_content})
         if vision:
             content = ([{"type": "image"}] if image is not None else []) + [
-                {"type": "text", "text": self._user_text(item, context)}]
+                {"type": "text", "text": self._user_text(item, context, question)}]
         else:
-            content = self._user_text(item, context)
+            content = self._user_text(item, context, question)
         msgs.append({"role": "user", "content": content})
         return msgs
 
-    def prompt_text(self, item: Item, image, context: str | None) -> str:
+    def prompt_text(self, item: Item, image, context: str | None, question: str | None = None) -> str:
         """The prompt as a string (image placeholders unexpanded); also used for logging."""
         s = self.spec
         if s.kind == "paligemma":
@@ -52,7 +53,7 @@ class Scorer:
             return ("<image>" if image is not None else "") + "<bos>" + prefix + "\n"
         if s.fmt == "chat":
             render = self.proc.apply_chat_template
-            return render(self._messages(item, image, context), add_generation_prompt=True,
+            return render(self._messages(item, image, context, question), add_generation_prompt=True,
                           tokenize=False, **s.chat_kwargs)
         template = s.plain_image if image is not None else s.plain_text
         if image is not None and template is None:
@@ -60,10 +61,10 @@ class Scorer:
         return template.format(context=context or "") if template else (context or "")
 
     # ----------------------------------------------------------------- encoding
-    def _encode_prompt(self, item: Item, image, context: str | None):
+    def _encode_prompt(self, item: Item, image, context: str | None, question: str | None = None):
         """Model inputs for the prompt alone, as a dict of [1, L] tensors (plus image tensors)."""
         s = self.spec
-        text = self.prompt_text(item, image, context)
+        text = self.prompt_text(item, image, context, question)
 
         if s.kind == "causal":
             if s.fmt == "chat" or s.plain_text:
@@ -156,18 +157,23 @@ class Scorer:
     # --------------------------------------------------------------- production
     @torch.no_grad()
     def generate(self, item: Item, image, n_samples: int, max_new_tokens: int = 40, batch: int = 25):
-        """Sample free answers to 'Where is the X?' at temperature 1 with no truncation."""
+        """Sample free answers at temperature 1 with no truncation.
+
+        The question names both objects ("Where is the bow in relation to the candle?"), as
+        the human participants had both names printed under each picture (Zhang 2013).
+        """
         s = self.spec
+        question = item.production_question()
         if s.kind == "paligemma":
-            prefix = s.production_template.format(question=item.question())
+            prefix = s.production_template.format(question=question)
             enc = dict(self.proc(text=[prefix], images=[image], return_tensors="pt"))
             text = prefix
         elif s.fmt == "chat":
-            enc, text = self._encode_prompt(item, image, None)
+            enc, text = self._encode_prompt(item, image, None, question=question)
         else:
             if not s.production_template:
                 raise ValueError(f"{s.key}: plain-format production needs production_template")
-            text = s.production_template.format(question=item.question())
+            text = s.production_template.format(question=question)
             enc = dict(self.proc(text=[text], images=[image], add_special_tokens=False, return_tensors="pt"))
         inputs = self._to_device(enc)
         L = inputs["input_ids"].shape[1]

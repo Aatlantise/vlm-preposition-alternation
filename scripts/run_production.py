@@ -1,4 +1,4 @@
-"""Free production (VLMs, with the picture): sample answers to "Where is the X?".
+"""Free production (VLMs, with the picture): sample answers to "Where is the X in relation to the Y?".
 
 Mirrors the human task, where people described each picture freely. Samples are drawn
 at temperature 1 with no top-k/top-p truncation, so their proportions estimate the
@@ -48,14 +48,17 @@ def main():
     out_dir.mkdir(parents=True, exist_ok=True)
     out_path = out_dir / f"{spec.key}{'.partial' if args.items else ''}.jsonl"
     t0 = time.time()
-    with out_path.open("w", encoding="utf-8") as f:
+    tmp_path = out_path.with_name(out_path.name + ".tmp")  # renamed when complete
+    with tmp_path.open("w", encoding="utf-8") as f:
         for j, it in enumerate(items, 1):
             prompt, answers = scorer.generate(it, load_image(it.image_path), args.n_samples,
                                               max_new_tokens=args.max_new_tokens, batch=args.batch)
             f.write(json.dumps({"model": spec.key, "hf_id": spec.hf_id, "family": spec.family,
                                 "item_id": it.item_id, "figure": it.figure, "ground": it.ground,
-                                "prompt": prompt, "seed": args.seed, "answers": answers}) + "\n")
+                                "question": it.production_question(), "prompt": prompt,
+                                "seed": args.seed, "answers": answers}) + "\n")
             print(f"{j}/{len(items)} {it.item_id}  {time.time() - t0:.0f}s  e.g. {answers[0]!r}", flush=True)
+    tmp_path.replace(out_path)
     print(f"Wrote {out_path}")
 
 
