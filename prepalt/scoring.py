@@ -96,7 +96,11 @@ class Scorer:
         out = {}
         L = enc["input_ids"].shape[1]
         for k, v in enc.items():
-            if not torch.is_tensor(v) or v.dim() != 2 or v.shape[1] != L or v.shape[0] != 1:
+            if k == "cross_attention_mask":
+                # Llama 3.2 Vision: [1, L, images, tiles], which tokens see the picture. The
+                # sentence sees what the prompt's last token sees.
+                out[k] = torch.cat([v, v[:, -1:].expand(-1, n, -1, -1)], dim=1)
+            elif not torch.is_tensor(v) or v.dim() != 2 or v.shape[1] != L or v.shape[0] != 1:
                 out[k] = v  # image tensors and the like pass through
             elif k == "input_ids":
                 out[k] = torch.cat([v, t], dim=1)

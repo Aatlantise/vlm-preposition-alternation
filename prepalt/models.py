@@ -18,7 +18,7 @@ only difference between them is the vision training.
 """
 
 import os
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import torch
 
@@ -57,15 +57,32 @@ class ModelSpec:
 
 QWEN_SYSTEM = "You are a helpful assistant."  # set explicitly so both Qwen2.5 members get the same system turn
 
+# Llama 3.2 Vision's own template adds a system header with today's date to prompts without a
+# picture and drops it for prompts with one. This one never adds it (the format the model was
+# tuned on for pictures), so the text is the same in every condition and for its text-only partner.
+LLAMA_CHAT = (
+    "<|begin_of_text|>{% for m in messages %}<|start_header_id|>{{ m['role'] }}<|end_header_id|>\n\n"
+    "{% if m['content'] is string %}{{ m['content'] }}{% else %}{% for c in m['content'] %}"
+    "{% if c['type'] == 'image' %}<|image|>{% else %}{{ c['text'] }}{% endif %}{% endfor %}{% endif %}"
+    "<|eot_id|>{% endfor %}"
+    "{% if add_generation_prompt %}<|start_header_id|>assistant<|end_header_id|>\n\n{% endif %}")
+
 _SPECS = [
-    # --- Llama: Llama 3.2 Vision keeps the Llama 3.1 8B text weights frozen -----------------
+    # --- Llama: both Llama 3.2 Vision models carry the text weights of Llama 3.1 8B *Instruct*,
+    # the base one included (compared on samples of public copies of the weights), so the base
+    # model's text-only partner is the Instruct model in plain format, llama31-8b-it-plain.
     ModelSpec("llama31-8b", "meta-llama/Llama-3.1-8B", "causal", "plain", "llama", "llm"),
+    ModelSpec("llama31-8b-it-plain", "meta-llama/Llama-3.1-8B-Instruct", "causal", "plain", "llama", "llm"),
     ModelSpec("llama32v-11b", "meta-llama/Llama-3.2-11B-Vision", "vlm", "plain", "llama", "vlm",
               plain_text="<|begin_of_text|>{context}",
               plain_image="<|image|><|begin_of_text|>{context}",
               production_template="<|image|><|begin_of_text|>Question: {question} Answer:"),
     ModelSpec("llama31-8b-it", "meta-llama/Llama-3.1-8B-Instruct", "causal", "chat", "llama-it", "llm"),
-    ModelSpec("llama32v-11b-it", "meta-llama/Llama-3.2-11B-Vision-Instruct", "vlm", "chat", "llama-it", "vlm"),
+    # llama31-8b-it uses its default system header; the pair below is matched on having none.
+    ModelSpec("llama31-8b-it-nosys", "meta-llama/Llama-3.1-8B-Instruct", "causal", "chat", "llama32-it", "llm",
+              chat_kwargs={"chat_template": LLAMA_CHAT}),
+    ModelSpec("llama32v-11b-it", "meta-llama/Llama-3.2-11B-Vision-Instruct", "vlm", "chat", "llama32-it", "vlm",
+              chat_kwargs={"chat_template": LLAMA_CHAT}),
     # --- Qwen2.5 / Qwen2.5-VL (instruct only for VL) ----------------------------------------
     ModelSpec("qwen25-3b-it", "Qwen/Qwen2.5-3B-Instruct", "causal", "chat", "qwen25-3b", "llm", system_prompt=QWEN_SYSTEM),
     ModelSpec("qwen25vl-3b", "Qwen/Qwen2.5-VL-3B-Instruct", "vlm", "chat", "qwen25-3b", "vlm", system_prompt=QWEN_SYSTEM),
@@ -105,7 +122,29 @@ _SPECS = [
     ModelSpec("smolvlm-256m-it", "HuggingFaceTB/SmolVLM-256M-Instruct", "vlm", "chat", "smol", "vlm"),
 ]
 
+# Plain-format versions of the chat models, to separate the effect of the chat format from that of
+# the model: same weights, but the sentence follows the picture directly, as for the base models.
+# Run on the main items only (see run_all.sh). Qwen has no BOS token; its training documents are
+# separated by <|endoftext|>, so that starts the text (its chat tokenizer's EOS is <|im_end|>).
+_PLAIN_FORMATS = {
+    "qwen": ("<|endoftext|>{context}", "<|endoftext|><|vision_start|><|image_pad|><|vision_end|>{context}"),
+    "gemma3": ("<bos>{context}", "<bos><start_of_image>{context}"),
+    "llama32v": ("<|begin_of_text|>{context}", "<|image|><|begin_of_text|>{context}"),
+}
+_PLAIN_VERSIONS = ["qwen25-3b-it", "qwen25-7b-it", "qwen25-32b-it", "qwen3-8b",
+                   "qwen25vl-3b", "qwen25vl-7b", "qwen25vl-32b", "qwen3vl-8b",
+                   "gemma3-4b-it", "llama32v-11b-it"]
+
+
+def _plain_version(s: ModelSpec) -> ModelSpec:
+    text, image = next(v for k, v in _PLAIN_FORMATS.items() if s.key.startswith(k))
+    return replace(s, key=f"{s.key}-plain", fmt="plain", family=f"{s.family}-plain", system_prompt=None,
+                   chat_kwargs={}, plain_text=text, plain_image=image if s.kind == "vlm" else None,
+                   note=f"{s.key} without the chat format")
+
+
 MODELS = {s.key: s for s in _SPECS}
+MODELS.update({v.key: v for v in (_plain_version(MODELS[k]) for k in _PLAIN_VERSIONS)})
 
 
 def get_spec(key: str) -> ModelSpec:
@@ -145,5 +184,9 @@ def load(spec: ModelSpec, dtype=None):
     else:
         proc = AutoProcessor.from_pretrained(spec.tokenizer_id or spec.hf_id, trust_remote_code=spec.trust_remote_code)
         model = AutoModelForImageTextToText.from_pretrained(spec.hf_id, **kwargs)
+    offloaded = {d for d in getattr(model, "hf_device_map", {}).values() if d in ("cpu", "disk")}
+    if device == "cuda" and offloaded:
+        raise SystemExit(f"{spec.key} does not fit on this GPU (parts were placed on {', '.join(sorted(offloaded))}, "
+                         "which would be extremely slow). Use a GPU with more memory.")
     model.eval()
     return model, proc

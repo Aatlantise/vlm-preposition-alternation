@@ -125,7 +125,7 @@ def main():
                 sentences = [spec.styled(it.sentence(c)) for c in CANDIDATES]
                 prompt, scores = scorer.score(it, img, ctx, sentences)
                 fp.write(json.dumps({"item_id": it.item_id, "condition": cond, "desc_id": desc_id,
-                                     "prompt": prompt}) + "\n")
+                                     "numbers_masked": True, "prompt": prompt}) + "\n")
                 for cand, sent, (lp, n) in zip(CANDIDATES, sentences, scores):
                     writer.writerow({"model": spec.key, "hf_id": spec.hf_id, "family": spec.family,
                                      "role": spec.role, "fmt": spec.fmt, "item_id": it.item_id,

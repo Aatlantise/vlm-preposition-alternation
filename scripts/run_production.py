@@ -56,7 +56,7 @@ def main():
             f.write(json.dumps({"model": spec.key, "hf_id": spec.hf_id, "family": spec.family,
                                 "item_id": it.item_id, "figure": it.figure, "ground": it.ground,
                                 "question": it.production_question(), "prompt": prompt,
-                                "seed": args.seed, "answers": answers}) + "\n")
+                                "numbers_masked": True, "seed": args.seed, "answers": answers}) + "\n")
             print(f"{j}/{len(items)} {it.item_id}  {time.time() - t0:.0f}s  e.g. {answers[0]!r}", flush=True)
     tmp_path.replace(out_path)
     print(f"Wrote {out_path}")
